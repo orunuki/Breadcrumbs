@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14241e">
-<title>Breadcrumbs 1.0.0</title>
+<title>Breadcrumbs 1.0.1</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
 *{box-sizing:border-box}
@@ -14,6 +14,10 @@ h1{font-size:21px;letter-spacing:-.5px;margin:0}
 .version{font-size:11px;color:#a9bfb3}
 button{font:600 14px system-ui;border:0;border-radius:10px;background:#c8f1d0;color:#14241e;padding:13px 16px;cursor:pointer;white-space:nowrap}
 button:focus-visible{outline:3px solid white;outline-offset:3px}
+.history{display:flex;gap:8px;align-items:center;padding:0 16px 12px}
+.history select{min-width:0;flex:1;background:#22382e;color:#f6f8f5;border:1px solid #496357;border-radius:8px;font:14px system-ui;padding:11px}
+.history button{font-size:12px;padding:12px;background:#35483e;color:#fff}
+button:disabled{opacity:.5;cursor:default}
 #map{flex:1;min-height:0;background:#dce5dc}
 footer{padding:12px 16px calc(12px + env(safe-area-inset-bottom));font-size:13px;color:#c4d4ca;overflow-wrap:anywhere}
 @media(max-width:340px){header{padding-left:10px;padding-right:10px}h1{font-size:18px}button{padding:12px}}
@@ -21,10 +25,14 @@ footer{padding:12px 16px calc(12px + env(safe-area-inset-bottom));font-size:13px
 </head>
 <body>
 <header>
-<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.0</div></div>
+<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.1</div></div>
 <button id="import" type="button">Import GPX</button>
-<input id="file" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
+<input id="file" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
 </header>
+<div class="history">
+<select id="history" aria-label="Saved trips" disabled><option value="">All trips (0)</option></select>
+<button id="remove" type="button" disabled>Delete trip</button>
+</div>
 <main id="map" aria-label="Travel trail map"></main>
 <footer id="status" role="status" aria-live="polite">Import a GPX file to see your trail.</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
@@ -38,6 +46,7 @@ function parseGPX(xmlText) {
   if (doc.getElementsByTagName('parsererror').length || doc.documentElement.localName !== 'gpx') {
     throw new Error('This is not a valid GPX file.');
   }
+  let startTime = null;
   const elements = (root, name) => Array.from(root.getElementsByTagNameNS('*', name));
   const groupPoints = (root, name) => {
     const groups = [];
@@ -53,6 +62,9 @@ function parseGPX(xmlText) {
         continue;
       }
       group.push([a,b]);
+      const time = Array.from(point.children).find(child => child.localName === 'time');
+      const timestamp = time ? Date.parse(time.textContent) : NaN;
+      if (Number.isFinite(timestamp) && (startTime === null || timestamp < startTime)) startTime = timestamp;
     }
     if (group.length) groups.push(group);
     return groups;
@@ -63,48 +75,156 @@ function parseGPX(xmlText) {
     segments.push(...elements(doc, 'rte').flatMap(route => groupPoints(route, 'rtept')));
   }
   if (!segments.length) throw new Error('No GPS track or route points found in this file.');
-  return segments;
+  return {segments,startTime};
+}
+const historySelect = document.getElementById('history');
+const removeButton = document.getElementById('remove');
+const colors = ['#1676ed','#d84538','#128a52','#a344c4','#d7750d','#008b9b'];
+function openDB() {
+  return new Promise((resolve,reject) => {
+    const request = indexedDB.open('BreadcrumbsHistory',1);
+    request.onupgradeneeded = () => request.result.createObjectStore('trips',{keyPath:'id'});
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('Close other Breadcrumbs tabs and reload.'));
+  });
+}
+function readTrips(db) {
+  return new Promise((resolve,reject) => {
+    const tx = db.transaction('trips','readonly');
+    const req = tx.objectStore('trips').getAll();
+    tx.oncomplete = () => resolve(req.result);
+    tx.onabort = () => reject(tx.error || new Error('Could not read history.'));
+  });
+}
+function writeTrip(db,trip,id) {
+  return new Promise((resolve,reject) => {
+    const tx = db.transaction('trips','readwrite');
+    const store = tx.objectStore('trips');
+    if (trip) store.add(trip);
+    else store.delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error || new Error('Could not update history.'));
+  });
+}
+async function fileHash(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256',bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('');
+}
+function label(trip) {
+  const date = trip.startTime === null ? 'Imported '+new Date(trip.added).toLocaleDateString() :
+    new Date(trip.startTime).toLocaleString([], {year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  return date + ' • ' + trip.name;
 }
 if (typeof L === 'undefined') {
   status.textContent = 'Map could not load. Check your internet connection and refresh.';
   importButton.disabled = true;
 } else {
-  const map = L.map('map', {worldCopyJump:true}).setView([20,0], 2);
+  const map = L.map('map', {worldCopyJump:true,preferCanvas:true}).setView([20,0], 2);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom:19,
     attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
   }).addTo(map);
-  let trail = L.featureGroup().addTo(map);
-  importButton.addEventListener('click', () => fileInput.click());
-  fileInput.addEventListener('change', async () => {
-    const file = fileInput.files[0];
-    if (!file) return;
-    importButton.disabled = true;
-    status.textContent = 'Reading GPX…';
-    try {
-      const segments = parseGPX(await file.text());
-      const next = L.featureGroup();
-      for (const points of segments) {
-        if (points.length > 1) L.polyline(points,{color:'#1676ed',weight:5,opacity:.93}).addTo(next);
-        else L.circleMarker(points[0],{radius:5,color:'#1676ed',fillOpacity:1}).addTo(next);
+  const trail = L.featureGroup().addTo(map);
+  let trips = [], db;
+  function setBusy(busy) {
+    importButton.disabled = busy || !db;
+    historySelect.disabled = busy || trips.length === 0;
+    removeButton.disabled = busy || !historySelect.value;
+  }
+  function populateHistory(selected='') {
+    historySelect.replaceChildren(new Option('All trips ('+trips.length+')',''));
+    const sorted = [...trips].sort((a,b)=>(b.startTime ?? b.added)-(a.startTime ?? a.added));
+    for (const trip of sorted) historySelect.add(new Option(label(trip),trip.id));
+    historySelect.value = selected;
+    setBusy(false);
+  }
+  function renderTrails() {
+    trail.clearLayers();
+    const selected = historySelect.value;
+    const shown = selected ? trips.filter(t=>t.id===selected) : trips;
+    let count = 0;
+    for (const trip of shown) {
+      const color = colors[trip.color % colors.length];
+      for (const points of trip.segments) {
+        count += points.length;
+        if (points.length > 1) L.polyline(points,{color,weight:4,opacity:.85}).addTo(trail);
+        else L.circleMarker(points[0],{radius:5,color,fillOpacity:1}).addTo(trail);
       }
-      const first = segments[0][0];
-      const lastSegment = segments[segments.length-1];
-      const last = lastSegment[lastSegment.length-1];
-      L.circleMarker(first,{radius:7,color:'#fff',weight:2,fillColor:'#219653',fillOpacity:1}).bindTooltip('Start').addTo(next);
-      L.circleMarker(last,{radius:7,color:'#fff',weight:2,fillColor:'#1676ed',fillOpacity:1}).bindTooltip('End').addTo(next);
-      map.removeLayer(trail);
-      trail = next.addTo(map);
-      map.fitBounds(trail.getBounds(),{padding:[32,32],maxZoom:17});
-      const count = segments.reduce((sum,points)=>sum+points.length,0);
-      status.textContent = file.name + ' · ' + count.toLocaleString() + ' GPS points';
-    } catch (err) {
-      status.textContent = 'Import failed: ' + (err.message || 'Unable to read file.');
-    } finally {
-      fileInput.value = '';
-      importButton.disabled = false;
+      if (shown.length === 1) {
+        const first = trip.segments[0][0];
+        const lastSegment = trip.segments[trip.segments.length-1];
+        const last = lastSegment[lastSegment.length-1];
+        L.circleMarker(first,{radius:7,color:'#fff',weight:2,fillColor:'#219653',fillOpacity:1}).bindTooltip('Start').addTo(trail);
+        L.circleMarker(last,{radius:7,color:'#fff',weight:2,fillColor:color,fillOpacity:1}).bindTooltip('End').addTo(trail);
+      }
     }
+    const bounds = trail.getBounds();
+    if (bounds.isValid()) map.fitBounds(bounds,{padding:[32,32],maxZoom:17});
+    else map.setView([20,0],2);
+    status.textContent = trips.length ? shown.length+' of '+trips.length+' saved trips · '+count.toLocaleString()+' GPS points' :
+      'Import GPX files to build your travel history.';
+  }
+  importButton.addEventListener('click', () => fileInput.click());
+  historySelect.addEventListener('change', () => {setBusy(false);renderTrails();});
+  fileInput.addEventListener('change', async () => {
+    const files = Array.from(fileInput.files);
+    if (!files.length || !db) return;
+    setBusy(true);
+    let added = 0, duplicates = 0;
+    const errors = [];
+    for (let i=0;i<files.length;i++) {
+      const file = files[i];
+      status.textContent = 'Importing '+(i+1)+' of '+files.length+'…';
+      try {
+        const bytes = await file.arrayBuffer();
+        const id = await fileHash(bytes);
+        if (trips.some(t=>t.id===id)) {duplicates++;continue;}
+        const parsed = parseGPX(new TextDecoder().decode(bytes));
+        const trip = {id,name:file.name,added:Date.now(),color:trips.length ? (trips.reduce((last,t)=>t.added>=last.added?t:last).color+1)%colors.length : 0,...parsed};
+        await writeTrip(db,trip);
+        trips.push(trip);
+        added++;
+      } catch (err) {
+        if (err.name === 'ConstraintError') {duplicates++;continue;}
+        errors.push(file.name+': '+(err.message || 'Import failed.'));
+      }
+    }
+    // Re-read committed history so imports from another tab are also included.
+    try {trips = await readTrips(db);} catch (err) {errors.push('Could not refresh stored history.');}
+    populateHistory();
+    renderTrails();
+    status.textContent = added+' imported · '+duplicates+' duplicates skipped · '+trips.length+' saved'+
+      (errors.length ? ' · '+errors.join(' | ') : '');
+    fileInput.value = '';
   });
+  removeButton.addEventListener('click', async () => {
+    const id = historySelect.value;
+    const trip = trips.find(t=>t.id===id);
+    if (!trip || !db || !confirm('Delete this saved trip from Breadcrumbs? Your original GPX file will not be deleted.')) return;
+    setBusy(true);
+    try {
+      await writeTrip(db,null,id);
+      trips = trips.filter(t=>t.id!==id);
+      populateHistory();
+      renderTrails();
+    } catch (err) {
+      status.textContent = 'Could not delete trip: '+(err.message || 'Storage error.');
+    } finally {setBusy(false);}
+  });
+  setBusy(true);
+  (async () => {
+    try {
+      db = await openDB();
+      trips = await readTrips(db);
+      populateHistory();
+      renderTrails();
+    } catch (err) {
+      db = null;
+      status.textContent = 'Local history is unavailable. Use a normal browser tab and check browser storage settings.';
+      setBusy(false);
+    }
+  })();
 }
 </script>
 </body>
