@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14241e">
-<title>Breadcrumbs 1.0.4</title>
+<title>Breadcrumbs 1.0.5</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
 *{box-sizing:border-box}
@@ -25,7 +25,7 @@ footer{padding:12px 16px calc(12px + env(safe-area-inset-bottom));font-size:13px
 </head>
 <body>
 <header>
-<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.4</div></div>
+<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.5</div></div>
 <button id="import" type="button">Import GPX</button>
 <input id="file" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
 </header>
@@ -138,7 +138,7 @@ if (typeof L === 'undefined') {
   map.createPane('tripDots');
   map.getPane('tripDots').style.zIndex = 650;
   const dotRenderer = L.canvas({pane:'tripDots'});
-  const lineRenderer = L.canvas({padding:0.5});
+  const lineRenderer = L.svg({padding:0.5});
   // Offset display geometry only; original GPS coordinates remain unchanged.
   const OffsetLine = L.Polyline.extend({
     _projectLatlngs: function(latlngs,result,bounds) {
@@ -149,8 +149,8 @@ if (typeof L === 'undefined') {
       const original = ring.map(p=>p.clone());
       for(let i=0;i<ring.length;i++){
         let lo=i,hi=i;
-        while(lo>0 && original[lo].distanceTo(original[i])<3) lo--;
-        while(hi<original.length-1 && original[hi].distanceTo(original[i])<3) hi++;
+        while(lo>Math.max(0,i-24) && original[lo].distanceTo(original[i])<3) lo--;
+        while(hi<Math.min(original.length-1,i+24) && original[hi].distanceTo(original[i])<3) hi++;
         const a=original[lo], b=original[hi];
         const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
         if(len){const sign=dx<0 || (dx===0 && dy<0) ? -1:1;
@@ -163,10 +163,10 @@ if (typeof L === 'undefined') {
   function setBusy(busy) {
     importButton.disabled = busy || !db;
     historySelect.disabled = busy || trips.length === 0;
-    removeButton.disabled = busy || !historySelect.value;
+    removeButton.disabled = busy || !historySelect.value || historySelect.value === 'all';
   }
-  function populateHistory(selected='') {
-    historySelect.replaceChildren(new Option('All trips ('+trips.length+')',''));
+  function populateHistory(selected='all') {
+    historySelect.replaceChildren(new Option('All trips ('+trips.length+')','all'));
     const sorted = [...trips].sort((a,b)=>(b.startTime ?? b.added)-(a.startTime ?? a.added));
     for (const trip of sorted) {
       const option = new Option('● '+label(trip),trip.id);
@@ -179,13 +179,13 @@ if (typeof L === 'undefined') {
   function renderTrails() {
     trail.clearLayers();
     const selected = historySelect.value;
-    const shown = selected ? trips.filter(t=>t.id===selected) : trips;
+    const shown = selected && selected !== 'all' ? trips.filter(t=>t.id===selected) : trips;
     let count = 0;
     for (const [tripIndex,trip] of shown.entries()) {
       const color = tripColor(trip.color);
       for (const points of trip.segments) {
         count += points.length;
-        if (points.length > 1) new OffsetLine(points,{color,weight:4,opacity:1,smoothFactor:0,renderer:lineRenderer,tripOffset:shown.length===1?0:(tripIndex-(shown.length-1)/2)*8}).addTo(trail);
+        if (points.length > 1) new OffsetLine(points,{color,weight:4,opacity:1,smoothFactor:0,renderer:lineRenderer,tripOffset:shown.length===1?0:(tripIndex-(shown.length-1)/2)*10,dashArray:shown.length>1 && tripIndex%2===1?'8 5':null}).addTo(trail);
         else L.circleMarker(points[0],{radius:7+Math.min(18,(shown.length-1-tripIndex)*4),color:'#fff',weight:2,fillColor:color,fillOpacity:1,pane:'tripDots',renderer:dotRenderer}).bindTooltip(label(trip)).addTo(trail);
       }
       if (shown.length === 1) {
