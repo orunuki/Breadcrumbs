@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14241e">
-<title>Breadcrumbs 1.0.1</title>
+<title>Breadcrumbs 1.0.2</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
 *{box-sizing:border-box}
@@ -25,7 +25,7 @@ footer{padding:12px 16px calc(12px + env(safe-area-inset-bottom));font-size:13px
 </head>
 <body>
 <header>
-<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.1</div></div>
+<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.2</div></div>
 <button id="import" type="button">Import GPX</button>
 <input id="file" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
 </header>
@@ -79,7 +79,21 @@ function parseGPX(xmlText) {
 }
 const historySelect = document.getElementById('history');
 const removeButton = document.getElementById('remove');
-const colors = ['#1676ed','#d84538','#128a52','#a344c4','#d7750d','#008b9b'];
+const colors = ['#FF3030','#3284FF','#20C850','#FF9F0A','#A855F7','#00CED1','#FACC15','#EC4899','#6366F1','#84CC16'];
+function tripColor(index) {
+  if (index < colors.length) return colors[index];
+  const n = index - colors.length;
+  return 'hsl('+((n*137.507764+15)%360).toFixed(3)+', '+[85,70,95][Math.floor(n/24)%3]+'%, '+[42,58,32,70][Math.floor(n/6)%4]+'%)';
+}
+function normalizeColors(trips) {
+  const used = new Set();
+  for (const trip of [...trips].sort((a,b)=>a.added-b.added || a.id.localeCompare(b.id))) {
+    if (!Number.isInteger(trip.color) || trip.color < 0 || used.has(trip.color)) {
+      trip.color = used.size ? Math.max(...used)+1 : 0;
+    }
+    used.add(trip.color);
+  }
+}
 function openDB() {
   return new Promise((resolve,reject) => {
     const request = indexedDB.open('BreadcrumbsHistory',1);
@@ -101,7 +115,7 @@ function writeTrip(db,trip,id) {
   return new Promise((resolve,reject) => {
     const tx = db.transaction('trips','readwrite');
     const store = tx.objectStore('trips');
-    if (trip) store.add(trip);
+    if (trip) store.put(trip);
     else store.delete(id);
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error || new Error('Could not update history.'));
@@ -135,7 +149,11 @@ if (typeof L === 'undefined') {
   function populateHistory(selected='') {
     historySelect.replaceChildren(new Option('All trips ('+trips.length+')',''));
     const sorted = [...trips].sort((a,b)=>(b.startTime ?? b.added)-(a.startTime ?? a.added));
-    for (const trip of sorted) historySelect.add(new Option(label(trip),trip.id));
+    for (const trip of sorted) {
+      const option = new Option('● '+label(trip),trip.id);
+      option.style.color = tripColor(trip.color);
+      historySelect.add(option);
+    }
     historySelect.value = selected;
     setBusy(false);
   }
@@ -145,7 +163,7 @@ if (typeof L === 'undefined') {
     const shown = selected ? trips.filter(t=>t.id===selected) : trips;
     let count = 0;
     for (const trip of shown) {
-      const color = colors[trip.color % colors.length];
+      const color = tripColor(trip.color);
       for (const points of trip.segments) {
         count += points.length;
         if (points.length > 1) L.polyline(points,{color,weight:4,opacity:.85}).addTo(trail);
@@ -181,7 +199,7 @@ if (typeof L === 'undefined') {
         const id = await fileHash(bytes);
         if (trips.some(t=>t.id===id)) {duplicates++;continue;}
         const parsed = parseGPX(new TextDecoder().decode(bytes));
-        const trip = {id,name:file.name,added:Date.now(),color:trips.length ? (trips.reduce((last,t)=>t.added>=last.added?t:last).color+1)%colors.length : 0,...parsed};
+        const trip = {id,name:file.name,added:Date.now(),color:trips.length ? Math.max(...trips.map(t=>t.color))+1 : 0,...parsed};
         await writeTrip(db,trip);
         trips.push(trip);
         added++;
@@ -191,7 +209,7 @@ if (typeof L === 'undefined') {
       }
     }
     // Re-read committed history so imports from another tab are also included.
-    try {trips = await readTrips(db);} catch (err) {errors.push('Could not refresh stored history.');}
+    try {trips = await readTrips(db); normalizeColors(trips);} catch (err) {errors.push('Could not refresh stored history.');}
     populateHistory();
     renderTrails();
     status.textContent = added+' imported · '+duplicates+' duplicates skipped · '+trips.length+' saved'+
@@ -216,7 +234,8 @@ if (typeof L === 'undefined') {
   (async () => {
     try {
       db = await openDB();
-      trips = await readTrips(db);
+      trips = await readTrips(db); normalizeColors(trips);
+      for (const trip of trips) await writeTrip(db,trip);
       populateHistory();
       renderTrails();
     } catch (err) {
