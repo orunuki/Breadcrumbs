@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14241e">
-<title>Breadcrumbs 1.0.5</title>
+<title>Breadcrumbs 1.0.6</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
 *{box-sizing:border-box}
@@ -25,7 +25,7 @@ footer{padding:12px 16px calc(12px + env(safe-area-inset-bottom));font-size:13px
 </head>
 <body>
 <header>
-<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.5</div></div>
+<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.6</div></div>
 <button id="import" type="button">Import GPX</button>
 <input id="file" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
 </header>
@@ -74,7 +74,9 @@ function parseGPX(xmlText) {
   if (!segments.length) {
     segments.push(...elements(doc, 'rte').flatMap(route => groupPoints(route, 'rtept')));
   }
-  if (!segments.length) throw new Error('No GPS track or route points found in this file.');
+  if (!segments.length) segments.push(...groupPoints(doc,'trkpt'));
+  if (!segments.length) segments.push(...groupPoints(doc,'wpt'));
+  if (!segments.length) throw new Error('No GPS track, route or waypoint points found in this file.');
   return {segments,startTime};
 }
 const historySelect = document.getElementById('history');
@@ -202,11 +204,13 @@ if (typeof L === 'undefined') {
     status.textContent = trips.length ? shown.length+' of '+trips.length+' saved trips · '+count.toLocaleString()+' GPS points' :
       'Import GPX files to build your travel history.';
   }
-  importButton.addEventListener('click', () => fileInput.click());
+  importButton.addEventListener('click', () => {fileInput.value='';fileInput.click();});
   historySelect.addEventListener('change', () => {setBusy(false);renderTrails();});
   fileInput.addEventListener('change', async () => {
-    const files = Array.from(fileInput.files);
-    if (!files.length || !db) return;
+    const files = Array.from(fileInput.files || []);
+    fileInput.value='';
+    if (!files.length) {status.textContent='No file selected.';return;}
+    if (!db) {alert('Local history is unavailable. Refresh and try again.');return;}
     setBusy(true);
     let added = 0, duplicates = 0;
     const errors = [];
@@ -214,10 +218,11 @@ if (typeof L === 'undefined') {
       const file = files[i];
       status.textContent = 'Importing '+(i+1)+' of '+files.length+'…';
       try {
-        const bytes = await file.arrayBuffer();
+        const bytes = await (file.arrayBuffer ? file.arrayBuffer() : new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsArrayBuffer(file);}));
         const id = await fileHash(bytes);
         if (trips.some(t=>t.id===id)) {duplicates++;continue;}
-        const parsed = parseGPX(new TextDecoder().decode(bytes));
+        const view=new Uint8Array(bytes);const encoding=view[0]===255&&view[1]===254?'utf-16le':view[0]===254&&view[1]===255?'utf-16be':'utf-8';
+        const parsed = parseGPX(new TextDecoder(encoding).decode(bytes));
         const trip = {id,name:file.name,added:Date.now(),color:trips.length ? Math.max(...trips.map(t=>t.color))+1 : 0,...parsed};
         await writeTrip(db,trip);
         trips.push(trip);
@@ -229,11 +234,11 @@ if (typeof L === 'undefined') {
     }
     // Re-read committed history so imports from another tab are also included.
     try {trips = await readTrips(db); normalizeColors(trips);} catch (err) {errors.push('Could not refresh stored history.');}
-    populateHistory();
-    renderTrails();
+    try {populateHistory();renderTrails();} catch(err){errors.push('Map display: '+(err.message||err));} finally {setBusy(false);}
     status.textContent = added+' imported · '+duplicates+' duplicates skipped · '+trips.length+' saved'+
       (errors.length ? ' · '+errors.join(' | ') : '');
     fileInput.value = '';
+    if(errors.length || !added) alert(status.textContent);
   });
   removeButton.addEventListener('click', async () => {
     const id = historySelect.value;
