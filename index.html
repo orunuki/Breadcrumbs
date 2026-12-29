@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14241e">
-<title>Breadcrumbs 1.0.3</title>
+<title>Breadcrumbs 1.0.4</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
 *{box-sizing:border-box}
@@ -25,7 +25,7 @@ footer{padding:12px 16px calc(12px + env(safe-area-inset-bottom));font-size:13px
 </head>
 <body>
 <header>
-<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.3</div></div>
+<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.4</div></div>
 <button id="import" type="button">Import GPX</button>
 <input id="file" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
 </header>
@@ -86,13 +86,8 @@ function tripColor(index) {
   return 'hsl('+((n*137.507764+15)%360).toFixed(3)+', '+[85,70,95][Math.floor(n/24)%3]+'%, '+[42,58,32,70][Math.floor(n/6)%4]+'%)';
 }
 function normalizeColors(trips) {
-  const used = new Set();
-  for (const trip of [...trips].sort((a,b)=>a.added-b.added || a.id.localeCompare(b.id))) {
-    if (!Number.isInteger(trip.color) || trip.color < 0 || used.has(trip.color)) {
-      trip.color = used.size ? Math.max(...used)+1 : 0;
-    }
-    used.add(trip.color);
-  }
+  trips.sort((a,b)=>a.added-b.added || a.id.localeCompare(b.id));
+  trips.forEach((trip,index)=>{trip.color=index;});
 }
 function openDB() {
   return new Promise((resolve,reject) => {
@@ -143,7 +138,7 @@ if (typeof L === 'undefined') {
   map.createPane('tripDots');
   map.getPane('tripDots').style.zIndex = 650;
   const dotRenderer = L.canvas({pane:'tripDots'});
-  const lineRenderer = L.canvas();
+  const lineRenderer = L.canvas({padding:0.5});
   // Offset display geometry only; original GPS coordinates remain unchanged.
   const OffsetLine = L.Polyline.extend({
     _projectLatlngs: function(latlngs,result,bounds) {
@@ -153,7 +148,10 @@ if (typeof L === 'undefined') {
       if (!offset || ring.length < 2) return;
       const original = ring.map(p=>p.clone());
       for(let i=0;i<ring.length;i++){
-        const a=original[Math.max(0,i-1)], b=original[Math.min(ring.length-1,i+1)];
+        let lo=i,hi=i;
+        while(lo>0 && original[lo].distanceTo(original[i])<3) lo--;
+        while(hi<original.length-1 && original[hi].distanceTo(original[i])<3) hi++;
+        const a=original[lo], b=original[hi];
         const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
         if(len){const sign=dx<0 || (dx===0 && dy<0) ? -1:1;
           ring[i]=L.point(original[i].x-dy/len*offset*sign,original[i].y+dx/len*offset*sign);
@@ -187,8 +185,8 @@ if (typeof L === 'undefined') {
       const color = tripColor(trip.color);
       for (const points of trip.segments) {
         count += points.length;
-        if (points.length > 1) new OffsetLine(points,{color,weight:4,opacity:.9,renderer:lineRenderer,tripOffset:shown.length===1?0:(tripIndex-(shown.length-1)/2)*5}).addTo(trail);
-        else L.circleMarker(points[0],{radius:7,color:'#fff',weight:2,fillColor:color,fillOpacity:1,pane:'tripDots',renderer:dotRenderer}).bindTooltip(label(trip)).addTo(trail);
+        if (points.length > 1) new OffsetLine(points,{color,weight:4,opacity:1,smoothFactor:0,renderer:lineRenderer,tripOffset:shown.length===1?0:(tripIndex-(shown.length-1)/2)*8}).addTo(trail);
+        else L.circleMarker(points[0],{radius:7+Math.min(18,(shown.length-1-tripIndex)*4),color:'#fff',weight:2,fillColor:color,fillOpacity:1,pane:'tripDots',renderer:dotRenderer}).bindTooltip(label(trip)).addTo(trail);
       }
       if (shown.length === 1) {
         const first = trip.segments[0][0];
@@ -244,7 +242,7 @@ if (typeof L === 'undefined') {
     setBusy(true);
     try {
       await writeTrip(db,null,id);
-      trips = trips.filter(t=>t.id!==id);
+      trips = trips.filter(t=>t.id!==id); normalizeColors(trips);
       populateHistory();
       renderTrails();
     } catch (err) {
