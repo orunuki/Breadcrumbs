@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14241e">
-<title>Breadcrumbs 1.0.8</title>
+<title>Breadcrumbs 1.0.9</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
 *{box-sizing:border-box}
@@ -25,7 +25,7 @@ footer{padding:12px 16px calc(12px + env(safe-area-inset-bottom));font-size:13px
 </head>
 <body>
 <header>
-<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.8</div></div>
+<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.9</div></div>
 <button id="import" type="button">Import GPX</button>
 <input id="file" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
 </header>
@@ -187,7 +187,7 @@ if (typeof L === 'undefined') {
       const color = tripColor(trip.color);
       for (const points of trip.segments) {
         count += points.length;
-        if (points.length > 1) new OffsetLine(points,{color,weight:4,opacity:1,smoothFactor:0,renderer:lineRenderer,tripOffset:shown.length===1?0:(tripIndex-(shown.length-1)/2)*Math.min(4,16/Math.max(1,shown.length-1)),dashArray:shown.length>1 && tripIndex%2===1?'8 5':null}).addTo(trail);
+        if (points.length > 1) new OffsetLine(points,{color,weight:4,opacity:1,smoothFactor:0,renderer:lineRenderer,tripOffset:shown.length===1?0:(tripIndex-(shown.length-1)/2)*Math.min(1,16/Math.max(1,shown.length-1)),dashArray:shown.length>1 && tripIndex%2===1?'8 5':null}).addTo(trail);
         else L.circleMarker(points[0],{radius:7+Math.min(18,(shown.length-1-tripIndex)*4),color:'#fff',weight:2,fillColor:color,fillOpacity:1,pane:'tripDots',renderer:dotRenderer}).bindTooltip(label(trip)).addTo(trail);
       }
       if (shown.length === 1) {
