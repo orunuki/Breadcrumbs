@@ -25,7 +25,7 @@ footer{padding:12px 16px calc(12px + env(safe-area-inset-bottom));font-size:13px
 </head>
 <body>
 <header>
-<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.9</div></div>
+<div><h1>Breadcrumbs</h1><div class="version">Version 1.0.10</div></div>
 <button id="import" type="button">Import GPX</button>
 <input id="file" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
 </header>
@@ -112,11 +112,39 @@ function writeTrip(db,trip,id) {
   return new Promise((resolve,reject) => {
     const tx = db.transaction('trips','readwrite');
     const store = tx.objectStore('trips');
-    if (trip) store.put(trip);
+    if (trip) store.add(trip);
     else store.delete(id);
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error || new Error('Could not update history.'));
   });
+}
+// Use FileReader for the initial Files-provider read and an independent read
+// method if the returned bytes match a previous import. A File has no folder path.
+function readWithFileReader(file) {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(reader.error||new Error('File could not be read.'));
+    reader.onabort=()=>reject(new Error('File read cancelled.'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+async function readGPXFile(file, knownHashes) {
+  let bytes;
+  try { bytes=await readWithFileReader(file); }
+  catch (err) {if(typeof file.arrayBuffer!=='function')throw err;bytes=await file.arrayBuffer();}
+  let hash=await fileHash(bytes);
+  if(knownHashes.has(hash)&&typeof file.arrayBuffer==='function'){
+    try {
+      const alternate=await file.arrayBuffer(),alternateHash=await fileHash(alternate);
+      if(!knownHashes.has(alternateHash)){bytes=alternate;hash=alternateHash;}
+    }catch{}
+  }
+  return {bytes,hash,matching:knownHashes.has(hash)};
+}
+function uniqueTripId() {
+  if(typeof crypto.randomUUID==='function')return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
 }
 async function fileHash(bytes) {
   const digest = await crypto.subtle.digest('SHA-256',bytes);
@@ -212,31 +240,31 @@ if (typeof L === 'undefined') {
     if (!files.length) {status.textContent='No file selected.';return;}
     if (!db) {alert('Local history is unavailable. Refresh and try again.');return;}
     setBusy(true);
-    let added = 0, duplicates = 0;
+    let added = 0, matching = 0;
     const errors = [];
     for (let i=0;i<files.length;i++) {
       const file = files[i];
       status.textContent = 'Importing '+(i+1)+' of '+files.length+'…';
       try {
-        const bytes = await (file.arrayBuffer ? file.arrayBuffer() : new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsArrayBuffer(file);}));
-        const hash = await fileHash(bytes);
-        let id=hash;
-        if(trips.some(t=>t.id===hash||t.hash===hash)){if(!confirm(file.name+' has identical file contents to a saved trip. Import as a separate trail anyway?')){duplicates++;continue;}id=hash+'-'+(crypto.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2));}
+        const knownHashes=new Set(trips.map(t=>t.hash||t.id));
+        const {bytes,hash,matching:matchesSaved}=await readGPXFile(file,knownHashes);
+        const id=uniqueTripId();
         const view=new Uint8Array(bytes);const encoding=view[0]===255&&view[1]===254?'utf-16le':view[0]===254&&view[1]===255?'utf-16be':'utf-8';
         const parsed = parseGPX(new TextDecoder(encoding).decode(bytes));
-        const trip = {id,hash,name:file.name,added:Date.now(),color:trips.length ? Math.max(...trips.map(t=>t.color))+1 : 0,...parsed};
+        const trip = {id,hash,name:file.name,fileSize:bytes.byteLength,fileModified:file.lastModified,added:Date.now(),color:trips.length ? Math.max(...trips.map(t=>t.color))+1 : 0,...parsed};
         await writeTrip(db,trip);
         trips.push(trip);
         added++;
+        if(matchesSaved)matching++;
       } catch (err) {
-        if (err.name === 'ConstraintError') {duplicates++;continue;}
         errors.push(file.name+': '+(err.message || 'Import failed.'));
       }
     }
     // Re-read committed history so imports from another tab are also included.
     try {trips = await readTrips(db); normalizeColors(trips);} catch (err) {errors.push('Could not refresh stored history.');}
     try {populateHistory();renderTrails();} catch(err){errors.push('Map display: '+(err.message||err));} finally {setBusy(false);}
-    status.textContent = added+' imported · '+duplicates+' duplicates skipped · '+trips.length+' saved'+
+    status.textContent = added+' imported · '+trips.length+' saved'+
+      (matching ? ' · '+matching+' matched earlier GPX contents (imported separately)' : '')+
       (errors.length ? ' · '+errors.join(' | ') : '');
     fileInput.value = '';
     if(errors.length || !added) alert(status.textContent);
